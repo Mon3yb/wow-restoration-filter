@@ -1,0 +1,88 @@
+# Push a tag like v1.3 and this will:
+#  1. set that version in the manifest and userscript
+#  2. have Mozilla sign the Firefox add-on (unlisted, only people with the file can install it)
+#  3. publish a GitHub Release with the signed .xpi, a Chrome zip, the userscript,
+#     and updates.json so installed Firefox copies update themselves
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set version and update URL
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "REPO_URL=$REPO_URL" >> "$GITHUB_ENV"
+
+          # Firefox manifest: version + where to look for updates
+          jq --arg v "$VERSION" --arg u "$REPO_URL/releases/latest/download/updates.json" \
+            '.version = $v | .browser_specific_settings.gecko.update_url = $u' \
+            extension/manifest.json > manifest.firefox.json
+
+          # Chrome manifest: same, minus the Firefox-only section
+          jq --arg v "$VERSION" 'del(.browser_specific_settings) | .version = $v' \
+            extension/manifest.json > manifest.chrome.json
+
+          echo "ADDON_ID=$(jq -r .browser_specific_settings.gecko.id extension/manifest.json)" >> "$GITHUB_ENV"
+
+      - name: Build Chrome zip and userscript
+        run: |
+          mkdir -p dist build/chrome/wow-restoration-filter
+          cp extension/content.js build/chrome/wow-restoration-filter/
+          cp manifest.chrome.json build/chrome/wow-restoration-filter/manifest.json
+          (cd build/chrome && zip -r ../../dist/wow-restoration-filter-chrome.zip wow-restoration-filter)
+
+          sed -e "s|^// @version .*|// @version      $VERSION|" \
+              -e "s|^// ==/UserScript==|// @updateURL    $REPO_URL/releases/latest/download/wow-restoration-filter.user.js\n// @downloadURL  $REPO_URL/releases/latest/download/wow-restoration-filter.user.js\n// ==/UserScript==|" \
+              userscript-header.js > dist/wow-restoration-filter.user.js
+          echo >> dist/wow-restoration-filter.user.js
+          cat extension/content.js >> dist/wow-restoration-filter.user.js
+
+      - name: Sign Firefox add-on with Mozilla
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          mkdir -p build/firefox
+          cp extension/content.js build/firefox/
+          cp manifest.firefox.json build/firefox/manifest.json
+          npx --yes web-ext@8 sign \
+            --source-dir build/firefox \
+            --artifacts-dir web-ext-artifacts \
+            --channel unlisted \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET" \
+            --timeout 900000
+          cp web-ext-artifacts/*.xpi dist/wow-restoration-filter-firefox.xpi
+
+      - name: Write Firefox updates.json
+        run: |
+          jq -n --arg id "$ADDON_ID" --arg v "$VERSION" \
+            --arg link "$REPO_URL/releases/download/$GITHUB_REF_NAME/wow-restoration-filter-firefox.xpi" \
+            '{addons: {($id): {updates: [{version: $v, update_link: $link}]}}}' > dist/updates.json
+          cat dist/updates.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Firefox: install wow-restoration-filter-firefox.xpi (signed by Mozilla, updates itself).
+          Chrome: unzip wow-restoration-filter-chrome.zip and use Load unpacked.
+          Tampermonkey/Violentmonkey: open wow-restoration-filter.user.js (updates itself)."

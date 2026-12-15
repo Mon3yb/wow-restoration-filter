@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "WoW Item Restoration Filter",
+  "version": "1.2",
+  "description": "Loads every page of the WoW item restoration list into one list and adds filters (name, quality, category, reason, date, COD) and sorting.",
+  "host_permissions": [
+    "https://*.support.blizzard.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.support.blizzard.com/*/restoration/select-item*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "{4b53b1af-1131-4ecc-92df-3dc2d7938418}",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}
